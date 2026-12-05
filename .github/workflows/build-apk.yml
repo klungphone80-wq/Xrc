@@ -1,0 +1,76 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "ประเภท build (debug หรือ release)"
+        type: choice
+        options: [debug, release]
+        default: debug
+      make_release:
+        description: "สร้าง GitHub Release พร้อมไฟล์ APK ให้ดาวน์โหลด"
+        type: boolean
+        default: true
+      java_version:
+        description: "เวอร์ชัน JDK"
+        type: string
+        default: "17"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Decode keystore
+        if: inputs.build_type == 'release' && env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          TASK: assemble${{ inputs.build_type == 'release' && 'Release' || 'Debug' }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew "$TASK" --stacktrace
+          else
+            gradle "$TASK" --stacktrace
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.build_type }}-${{ github.run_number }}
+          path: "**/build/outputs/apk/**/*.apk"
+          if-no-files-found: error
+
+      - name: Create release
+        if: inputs.make_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: "Build #${{ github.run_number }} (${{ inputs.build_type }})"
+          prerelease: true
+          files: "**/build/outputs/apk/**/*.apk"
